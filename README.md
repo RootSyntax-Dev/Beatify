@@ -2,6 +2,8 @@
 
 Beatify is a lightweight, ad-free full-stack music streaming web application built with Python Flask, the HTML5 Audio API, JioSaavn and iTunes Catalog APIs, yt-dlp, HTML5, CSS3, and Vanilla JavaScript. It resolves and streams full-length studio tracks directly from cloud audio sources with zero local MP3 storage, HTTP byte-range seeking, artist profile disambiguation, and responsive multi-device playback.
 
+> **Live Demo:** [https://beatify.onrender.com](https://beatify.onrender.com)
+
 ---
 
 ## Key Features
@@ -35,17 +37,17 @@ Beatify is a lightweight, ad-free full-stack music streaming web application bui
 
 ```text
 Beatify/
-  app.py
-  requirements.txt
-  .gitignore
-  README.md
-  templates/
-    index.html
-  static/
-    css/
-      style.css
-    js/
-      app.js
+├── static/
+│   ├── css/
+│   │   └── style.css
+│   └── js/
+│       └── app.js
+├── templates/
+│   └── index.html
+├── .gitignore
+├── app.py
+├── README.md
+└── requirements.txt
 ```
 
 ---
@@ -93,10 +95,11 @@ Open `http://127.0.0.1:5000` in your browser.
 
 ## Production Deployment on Render
 
+- **Repository**: [https://github.com/RootSyntax-Dev/Beatify](https://github.com/RootSyntax-Dev/Beatify)
+- **Environment**: Python 3
 - **Build Command**: `pip install -r requirements.txt`
 - **Start Command**: `gunicorn app:app`
 - **Health Check Path**: `/api/health`
-- **Port Binding**: `app.py` binds to `0.0.0.0` using `int(os.getenv("PORT", 5000))` when executed directly and exposes the `app` WSGI callable at module level for Gunicorn.
 
 ---
 
@@ -112,3 +115,7 @@ Open `http://127.0.0.1:5000` in your browser.
 | `GET` | `/api/playlist` | `query` (search query), `title` (optional) | Resolves up to 15 full-length playable tracks for a selected curated or artist playlist. |
 | `GET` | `/api/play` | `id` (track or video ID), `q` (optional fallback query) | Lazily resolves and streams full-length audio with `206 Partial Content` `Range` support. |
 | `GET` | `/api/stream` | `url` (encoded public audio URL) | Range-supported audio proxy forwarding `206 Partial Content` byte ranges for instant playback and seeking. |
+
+---
+
+Built by **Vinay Kumar Shah** ([@RootSyntax-Dev](https://github.com/RootSyntax-Dev))
