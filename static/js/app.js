@@ -2,8 +2,8 @@
   "use strict";
 
   const THEME_STORAGE_KEY = "beatify-theme";
-  const LIKED_STORAGE_KEY = "beatify-liked";
-  const SAVED_PLAYLISTS_KEY = "beatify-saved-playlists";
+  const LIKED_STORAGE_KEY = "beatify-liked-v2";
+  const SAVED_PLAYLISTS_KEY = "beatify-playlists-v2";
   const VOLUME_STORAGE_KEY = "beatify-volume";
   const MUTED_STORAGE_KEY = "beatify-muted";
   const SEARCH_DEBOUNCE_MS = 300;
@@ -101,6 +101,8 @@
   let isSeeking = false;
   let preloadedForTrackId = null;
   let queuedShuffleNextIndex = null;
+  let consecutiveSkipCount = 0;
+  let toastTimer = null;
 
   let searchDebounceTimer = null;
   let suggestDebounceTimer = null;
@@ -110,12 +112,46 @@
   let playlistAbortController = null;
   let playAbortController = null;
 
-  let likedTracks = loadJsonArray(LIKED_STORAGE_KEY, (t) => t && t.id && t.stream_url);
+  let likedTracks = loadJsonArray(LIKED_STORAGE_KEY, (t) => t && t.id && t.title).map((t) => {
+    const rawStream = String(t.stream_url || "");
+    const isDirectSaavn = rawStream.startsWith("https://aac.saavncdn.com/");
+    return isDirectSaavn
+      ? t
+      : { ...t, stream_url: buildPlayEndpointUrl(t) };
+  });
   let savedPlaylists = loadJsonArray(SAVED_PLAYLISTS_KEY, (p) => p && p.id && p.query);
 
   // =========================================================================
   // Utilities
   // =========================================================================
+
+  function buildPlayEndpointUrl(track) {
+    const params = new URLSearchParams();
+    if (track?.id) params.set("id", String(track.id));
+    if (track?.title) params.set("title", String(track.title));
+    if (track?.artist) params.set("artist", String(track.artist));
+    const q = `${track?.title || ""} ${track?.artist || ""}`.trim();
+    if (q) params.set("q", q);
+    return `/api/play?${params.toString()}`;
+  }
+
+  function showToast(message) {
+    let toast = document.getElementById("beatify-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "beatify-toast";
+      toast.className = "beatify-toast";
+      toast.setAttribute("role", "status");
+      toast.setAttribute("aria-live", "polite");
+      document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.classList.add("is-visible");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.remove("is-visible");
+    }, 3000);
+  }
 
   function safeStorageGet(key, fallback = null) {
     try {
@@ -251,7 +287,14 @@
   }
 
   function saveLikedTracks() {
-    safeStorageSet(LIKED_STORAGE_KEY, JSON.stringify(likedTracks));
+    const sanitized = likedTracks.map((t) => {
+      const idStr = String(t.id || "");
+      const isDirectSaavn =
+        idStr.startsWith("saavn-") &&
+        String(t.stream_url || "").startsWith("https://aac.saavncdn.com/");
+      return isDirectSaavn ? t : { ...t, stream_url: buildPlayEndpointUrl(t) };
+    });
+    safeStorageSet(LIKED_STORAGE_KEY, JSON.stringify(sanitized));
     updateLikedBadge();
   }
 
@@ -1781,13 +1824,13 @@
   }
 
   async function resolvePlayableUrl(track, signal) {
-    if (!track || !track.stream_url) return "";
+    if (!track) return "";
 
     if (resolvedStreamCache.has(track.id)) {
       return resolvedStreamCache.get(track.id);
     }
 
-    const raw = String(track.stream_url).trim();
+    const raw = String(track.stream_url || "").trim();
     if (raw.startsWith("/api/stream?")) {
       try {
         const parsed = new URL(raw, window.location.origin);
@@ -1797,22 +1840,24 @@
           return direct;
         }
       } catch {
-        // Fall through to raw URL handling.
+        // Fall through to /api/play resolution.
       }
     }
 
-    if (raw.startsWith("/api/play")) {
-      const res = await fetch(raw, { signal });
+    if (!raw || raw.startsWith("/api/play")) {
+      const playEndpoint = buildPlayEndpointUrl(track);
+      const res = await fetch(playEndpoint, { signal });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
       const data = await res.json();
       const directUrl = sanitizeUrl(data?.stream_url || "", "");
-      if (directUrl) {
-        resolvedStreamCache.set(track.id, directUrl);
-        track.stream_url = directUrl;
-        track.is_preview = Boolean(data?.is_preview);
+      if (!directUrl) {
+        throw new Error("Empty stream_url");
       }
+      resolvedStreamCache.set(track.id, directUrl);
+      track.stream_url = directUrl;
+      track.is_preview = Boolean(data?.is_preview);
       return directUrl;
     }
 
@@ -1845,8 +1890,19 @@
     }
   }
 
+  function handleTrackResolutionFailure(failedTrackId) {
+    if (currentTrack?.id !== failedTrackId) return;
+    showToast("Exact audio unavailable — skipping...");
+    updatePlayStateUI();
+    if (queue.length > 1 && consecutiveSkipCount < Math.min(queue.length, 5)) {
+      playNext(true, true);
+    } else {
+      consecutiveSkipCount = 0;
+    }
+  }
+
   async function loadAndPlayTrack(track, indexInQueue) {
-    if (!track || !track.stream_url) return;
+    if (!track) return;
 
     if (playAbortController) {
       playAbortController.abort();
@@ -1895,8 +1951,8 @@
     if (fsTimeTotal) fsTimeTotal.textContent = totalFormatted;
 
     // Fast synchronous path when direct CDN URL is already available (preserves iOS/mobile autoplay).
-    const rawUrl = String(track.stream_url).trim();
-    if (!rawUrl.startsWith("/api/play")) {
+    const rawUrl = String(track.stream_url || "").trim();
+    if (rawUrl && !rawUrl.startsWith("/api/play")) {
       let directUrl = "";
       if (rawUrl.startsWith("/api/stream?")) {
         try {
@@ -1908,14 +1964,15 @@
       } else {
         directUrl = sanitizeUrl(rawUrl, "");
       }
-      if (!directUrl) return;
-      resolvedStreamCache.set(track.id, directUrl);
-      audio.src = directUrl;
-      audio.play().catch(() => {
+      if (directUrl) {
+        resolvedStreamCache.set(track.id, directUrl);
+        audio.src = directUrl;
+        audio.play().catch(() => {
+          updatePlayStateUI();
+        });
         updatePlayStateUI();
-      });
-      updatePlayStateUI();
-      return;
+        return;
+      }
     }
 
     try {
@@ -1929,7 +1986,7 @@
       updatePlayStateUI();
     } catch (err) {
       if (err?.name === "AbortError") return;
-      updatePlayStateUI();
+      handleTrackResolutionFailure(track.id);
     }
   }
 
@@ -1938,6 +1995,7 @@
       togglePlayPause();
       return;
     }
+    consecutiveSkipCount = 0;
     const sourceList = Array.isArray(queueContext) && queueContext.length > 0 ? queueContext : displayedTracks;
     queue = [...sourceList];
     const resolvedIndex = queue.findIndex((t) => t.id === track.id);
@@ -1947,6 +2005,7 @@
   function togglePlayPause() {
     if (!currentTrack) {
       if (displayedTracks.length > 0) {
+        consecutiveSkipCount = 0;
         queue = [...displayedTracks];
         loadAndPlayTrack(queue[0], 0);
       }
@@ -1959,11 +2018,16 @@
     }
   }
 
-  function playNext(autoAdvance = false) {
+  function playNext(autoAdvance = false, fromError = false) {
     if (queue.length === 0) return;
+    if (fromError) {
+      consecutiveSkipCount += 1;
+    } else {
+      consecutiveSkipCount = 0;
+    }
     const repeatMode = REPEAT_MODES[repeatIndex];
 
-    if (autoAdvance && repeatMode === "one") {
+    if (autoAdvance && repeatMode === "one" && !fromError) {
       audio.currentTime = 0;
       audio.play().catch(() => {});
       return;
@@ -2173,8 +2237,16 @@
     attachSeekHandlers(seekBar);
     attachSeekHandlers(fsSeekBar);
 
-    audio.addEventListener("play", updatePlayStateUI);
+    audio.addEventListener("play", () => {
+      consecutiveSkipCount = 0;
+      updatePlayStateUI();
+    });
     audio.addEventListener("pause", updatePlayStateUI);
+    audio.addEventListener("error", () => {
+      if (currentTrack && audio.getAttribute("src")) {
+        handleTrackResolutionFailure(currentTrack.id);
+      }
+    });
 
     audio.addEventListener("loadedmetadata", () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {

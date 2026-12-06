@@ -49,13 +49,21 @@ SAAVN_ARTIST_MIRRORS: tuple[str, ...] = (
 PIPED_INSTANCES: tuple[str, ...] = (
     "https://pipedapi.kavin.rocks",
     "https://pipedapi.adminforge.de",
+    "https://pipedapi.nosebs.ru",
+    "https://api.piped.private.coffee",
 )
 INVIDIOUS_INSTANCES: tuple[str, ...] = (
     "https://iv.ggtyler.dev",
+    "https://invidious.nerdvpn.de",
 )
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 
 REQUEST_TIMEOUT_SEC = 4.0
+PIPED_TIMEOUT_SEC = 3.0
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+)
 MIRROR_COOLDOWN_SEC = 120
 STREAM_CHUNK_SIZE = 65536
 CACHE_TTL_SECONDS = 300  # 5 minutes
@@ -1766,7 +1774,7 @@ def _is_strict_track_match(
     candidate_name: str,
     candidate_artists: str,
 ) -> bool:
-    """Require >= 0.65 Jaccard title token overlap AND at least one matching artist word."""
+    """Require >= 0.70 normalized title word-overlap AND at least one matching artist word."""
     exp_title_tokens = _tokenize_words(expected_title)
     cand_title_tokens = _tokenize_words(candidate_name)
     if not exp_title_tokens or not cand_title_tokens:
@@ -1774,7 +1782,7 @@ def _is_strict_track_match(
 
     union_tokens = exp_title_tokens | cand_title_tokens
     jaccard = len(exp_title_tokens & cand_title_tokens) / len(union_tokens)
-    if jaccard < 0.65:
+    if jaccard < 0.70:
         return False
 
     exp_artist_tokens = {
@@ -1786,8 +1794,7 @@ def _is_strict_track_match(
     if not exp_artist_tokens or not cand_artist_tokens:
         return False
 
-    artist_match = bool(exp_artist_tokens & cand_artist_tokens)
-    return artist_match
+    return bool(exp_artist_tokens & cand_artist_tokens)
 
 
 def _fetch_youtube_oembed_meta(video_id: str) -> tuple[str, str]:
@@ -1830,7 +1837,11 @@ def _probe_audio_url_ok(url: str) -> bool:
         return False
 
 
-def _resolve_saavn_by_id(saavn_id: str) -> str:
+def _resolve_saavn_by_id(
+    saavn_id: str,
+    expected_title: str = "",
+    expected_artist: str = "",
+) -> str:
     """Fetch a 320kbps/160kbps direct CDN link for a JioSaavn song ID."""
     for base_url in SAAVN_SONG_DETAIL_MIRRORS:
         if _is_mirror_cooling_down(base_url):
@@ -1838,7 +1849,8 @@ def _resolve_saavn_by_id(saavn_id: str) -> str:
         try:
             resp = http_session.get(
                 f"{base_url}/{quote(saavn_id, safe='')}",
-                timeout=REQUEST_TIMEOUT_SEC,
+                headers={"User-Agent": BROWSER_USER_AGENT},
+                timeout=PIPED_TIMEOUT_SEC,
             )
             resp.raise_for_status()
             payload = resp.json()
@@ -1849,10 +1861,18 @@ def _resolve_saavn_by_id(saavn_id: str) -> str:
         data = payload.get("data")
         items = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
         for item in items:
-            if isinstance(item, dict):
-                url = _pick_saavn_download_url(item.get("downloadUrl"))
-                if url:
-                    return url
+            if not isinstance(item, dict):
+                continue
+            if expected_title and expected_artist:
+                cand_name = html.unescape(str(item.get("name") or item.get("title") or "")).strip()
+                cand_artists = _extract_saavn_artists(item)
+                if not _is_strict_track_match(
+                    expected_title, expected_artist, cand_name, cand_artists
+                ):
+                    continue
+            url = _pick_saavn_download_url(item.get("downloadUrl"))
+            if url:
+                return url
     return ""
 
 
@@ -1861,7 +1881,7 @@ def _resolve_saavn_stream_by_query(
     expected_title: str = "",
     expected_artist: str = "",
 ) -> str:
-    """Resolve a Saavn CDN stream ONLY when title (>= 0.65 Jaccard) AND artist match."""
+    """Resolve a Saavn CDN stream ONLY when title (>= 0.70 Jaccard) AND artist match."""
     clean_q = search_query.strip()
     if not clean_q:
         return ""
@@ -1869,7 +1889,10 @@ def _resolve_saavn_stream_by_query(
     if not expected_title or not expected_artist:
         parsed_title, parsed_artist = _parse_youtube_title_and_artist(clean_q)
         expected_title = expected_title or parsed_title
-        expected_artist = expected_artist or parsed_artist or clean_q
+        expected_artist = expected_artist or parsed_artist
+
+    if not expected_title or not expected_artist:
+        return ""
 
     for mirror_url in SAAVN_SONG_MIRRORS:
         if _is_mirror_cooling_down(mirror_url):
@@ -1878,7 +1901,8 @@ def _resolve_saavn_stream_by_query(
             resp = http_session.get(
                 mirror_url,
                 params={"query": clean_q, "limit": 5},
-                timeout=REQUEST_TIMEOUT_SEC,
+                headers={"User-Agent": BROWSER_USER_AGENT},
+                timeout=PIPED_TIMEOUT_SEC,
             )
             resp.raise_for_status()
             payload = resp.json()
@@ -1909,13 +1933,16 @@ def _resolve_saavn_stream_by_query(
 
 def _resolve_piped_or_invidious_audio(video_id: str) -> str:
     """Extract highest-bitrate audio/mp4 (m4a) URL from public Piped/Invidious nodes."""
+    req_headers = {"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"}
+
     for instance in PIPED_INSTANCES:
         if _is_mirror_cooling_down(instance):
             continue
         try:
             resp = http_session.get(
                 f"{instance}/streams/{quote(video_id, safe='')}",
-                timeout=REQUEST_TIMEOUT_SEC,
+                headers=req_headers,
+                timeout=PIPED_TIMEOUT_SEC,
             )
             resp.raise_for_status()
             payload = resp.json()
@@ -1949,7 +1976,8 @@ def _resolve_piped_or_invidious_audio(video_id: str) -> str:
         try:
             resp = http_session.get(
                 f"{instance}/api/v1/videos/{quote(video_id, safe='')}",
-                timeout=REQUEST_TIMEOUT_SEC,
+                headers=req_headers,
+                timeout=PIPED_TIMEOUT_SEC,
             )
             resp.raise_for_status()
             payload = resp.json()
@@ -1986,30 +2014,34 @@ def _resolve_itunes_preview_url(
     expected_title: str = "",
     expected_artist: str = "",
 ) -> str:
-    """Guaranteed direct CDN fallback returning exact-matching iTunes previewUrl."""
+    """Return iTunes previewUrl ONLY when both title (>= 0.70) and artist strictly match."""
     clean_q = query.strip()
     if not clean_q:
         return ""
+    if not expected_title or not expected_artist:
+        parsed_title, parsed_artist = _parse_youtube_title_and_artist(clean_q)
+        expected_title = expected_title or parsed_title
+        expected_artist = expected_artist or parsed_artist
+    if not expected_title or not expected_artist:
+        return ""
+
     try:
         resp = http_session.get(
             ITUNES_SEARCH_URL,
             params={"media": "music", "entity": "song", "limit": 5, "term": clean_q},
-            timeout=REQUEST_TIMEOUT_SEC,
+            headers={"User-Agent": BROWSER_USER_AGENT},
+            timeout=PIPED_TIMEOUT_SEC,
         )
         resp.raise_for_status()
         results = [r for r in (resp.json().get("results") or []) if isinstance(r, dict)]
-        if expected_title and expected_artist:
-            for item in results:
-                cand_name = str(item.get("trackName") or "")
-                cand_artist = str(item.get("artistName") or "")
-                if _is_strict_track_match(
-                    expected_title, expected_artist, cand_name, cand_artist
-                ):
-                    if preview := str(item.get("previewUrl") or ""):
-                        return preview
         for item in results:
-            if preview := str(item.get("previewUrl") or ""):
-                return preview
+            cand_name = str(item.get("trackName") or "")
+            cand_artist = str(item.get("artistName") or "")
+            if _is_strict_track_match(
+                expected_title, expected_artist, cand_name, cand_artist
+            ):
+                if preview := str(item.get("previewUrl") or ""):
+                    return preview
     except (requests.RequestException, ValueError):
         pass
     return ""
@@ -2024,7 +2056,7 @@ def api_play() -> Response | tuple[Response, int]:
     if not track_id and not fallback_q and not expected_title:
         return jsonify({"error": "Missing track id or query"}), 400
 
-    cache_key = f"stream:{track_id or fallback_q.lower()}"
+    cache_key = f"stream-v2:{track_id or fallback_q.lower()}:{expected_title.lower()}:{expected_artist.lower()}"
     if cached := stream_cache.get(cache_key):
         if isinstance(cached, dict) and cached.get("url"):
             return jsonify({"stream_url": cached["url"], "is_preview": bool(cached.get("is_preview"))})
@@ -2040,9 +2072,13 @@ def api_play() -> Response | tuple[Response, int]:
     resolved_url = ""
     is_preview = False
 
-    # Tier 1: JioSaavn Direct Stream API (only when strict title + artist match!)
+    # Tier 1: JioSaavn Direct Stream API (strict title + artist verification)
     if track_id.startswith("saavn-"):
-        resolved_url = _resolve_saavn_by_id(track_id[6:])
+        resolved_url = _resolve_saavn_by_id(
+            track_id[6:],
+            expected_title=expected_title,
+            expected_artist=expected_artist,
+        )
 
     if not resolved_url and video_id and (not expected_title or not expected_artist):
         oembed_title, oembed_artist = _fetch_youtube_oembed_meta(video_id)
@@ -2061,7 +2097,7 @@ def api_play() -> Response | tuple[Response, int]:
     if not resolved_url and video_id:
         resolved_url = _resolve_piped_or_invidious_audio(video_id)
 
-    # Tier 3: Guaranteed Direct CDN Fallback (exact title+artist iTunes previewUrl)
+    # Tier 3: Guaranteed Direct CDN Fallback (strict title+artist iTunes previewUrl)
     if not resolved_url and query_text:
         resolved_url = _resolve_itunes_preview_url(
             query_text,
@@ -2072,7 +2108,7 @@ def api_play() -> Response | tuple[Response, int]:
             is_preview = True
 
     if not resolved_url:
-        return jsonify({"error": "Track audio stream unavailable"}), 404
+        return jsonify({"error": "Exact stream unavailable"}), 404
 
     stream_cache.set(cache_key, {"url": resolved_url, "is_preview": is_preview})
     return jsonify({"stream_url": resolved_url, "is_preview": is_preview})
