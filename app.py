@@ -19,12 +19,12 @@ load_dotenv()
 app = Flask(__name__)
 
 SAAVN_SONG_MIRRORS: tuple[str, ...] = (
+    "https://saavn.sumit.co/api/search/songs",
     "https://saavn.dev/api/search/songs",
-    "https://jiosaavn-api-privatecvc2.vercel.app/search/songs",
 )
 SAAVN_ARTIST_MIRRORS: tuple[str, ...] = (
+    "https://saavn.sumit.co/api/search/artists",
     "https://saavn.dev/api/search/artists",
-    "https://jiosaavn-api-privatecvc2.vercel.app/search/artists",
 )
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 
@@ -539,7 +539,7 @@ def _pick_saavn_image(images: Any) -> str:
         if not isinstance(entry, dict):
             continue
         url = entry.get("url") or entry.get("link") or ""
-        if not url:
+        if not url or "artist-default-" in url:
             continue
         fallback_url = url
         if str(entry.get("quality") or "").lower().strip() == "500x500":
@@ -672,14 +672,15 @@ def _normalize_ytdlp_flat_track(entry: Mapping[str, Any]) -> dict[str, Any] | No
         cover_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
     full_id = f"yt-{video_id}"
+    play_query = quote(f"{title} {artist}", safe="")
     if raw_url := entry.get("url"):
         if raw_url.startswith("http") and "youtube.com/watch" not in raw_url:
             stream_cache.set(f"stream:{full_id}", raw_url)
             stream_url = _proxy_stream_url(raw_url)
         else:
-            stream_url = f"/api/play?id={quote(str(video_id), safe='')}"
+            stream_url = f"/api/play?id={quote(str(video_id), safe='')}&q={play_query}"
     else:
-        stream_url = f"/api/play?id={quote(str(video_id), safe='')}"
+        stream_url = f"/api/play?id={quote(str(video_id), safe='')}&q={play_query}"
 
     return {
         "id": full_id,
@@ -736,7 +737,7 @@ def _dedupe_tracks(tracks: list[dict[str, Any]], limit: int) -> list[dict[str, A
 
 def _fetch_saavn(query: str, limit: int) -> tuple[list[dict[str, Any]], str]:
     """Query JioSaavn public API mirrors for authentic full-length studio tracks."""
-    saavn_limit = max(1, min(limit, 15))
+    saavn_limit = max(1, min(20, limit + 5))
     for mirror_url in SAAVN_SONG_MIRRORS:
         if _is_mirror_cooling_down(mirror_url):
             continue
@@ -1019,7 +1020,7 @@ def _fetch_itunes_artwork(query: str) -> str:
     return ""
 
 
-def _fetch_saavn_artists(query: str, limit: int = 6) -> list[dict[str, Any]]:
+def _fetch_saavn_artists(query: str, limit: int = 8) -> list[dict[str, Any]]:
     """Query Saavn artist search across healthy mirrors with singer-first scoring."""
     search_terms = [query]
     if "singer" not in query.lower() and len(query.split()) <= 2:
@@ -1176,7 +1177,7 @@ def _resolve_artist_profile(
     saavn_candidates = (
         prefetched_artists
         if prefetched_artists is not None
-        else _fetch_saavn_artists(clean_query, limit=6)
+        else _fetch_saavn_artists(clean_query, limit=8)
     )
     matching_saavn = [
         c for c in saavn_candidates if _artist_matches_query(c["name"], clean_query)
@@ -1404,7 +1405,7 @@ def get_autocomplete_suggestions(query: str) -> dict[str, Any]:
         return cached
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        artists_future = executor.submit(_fetch_saavn_artists, clean_query, 6)
+        artists_future = executor.submit(_fetch_saavn_artists, clean_query, 8)
         songs_future = executor.submit(search_catalog, clean_query, 8)
         raw_artists = artists_future.result()
         raw_songs, _ = songs_future.result()
@@ -1598,7 +1599,7 @@ def api_search() -> Response:
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         songs_future = executor.submit(search_catalog, query, limit)
-        artists_future = executor.submit(_fetch_saavn_artists, query, 6)
+        artists_future = executor.submit(_fetch_saavn_artists, query, 8)
         songs, source = songs_future.result()
         prefetched_artists = artists_future.result()
 
@@ -1628,7 +1629,7 @@ def api_artist() -> Response | tuple[Response, int]:
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         songs_future = executor.submit(search_catalog, query, 15)
-        artists_future = executor.submit(_fetch_saavn_artists, query, 6)
+        artists_future = executor.submit(_fetch_saavn_artists, query, 8)
         songs, source = songs_future.result()
         prefetched_artists = artists_future.result()
 
@@ -1656,6 +1657,39 @@ def api_playlist() -> Response | tuple[Response, int]:
     return jsonify(get_playlist_tracks(query=query, title=title))
 
 
+def _fetch_youtube_oembed_title(video_id: str) -> str:
+    """Resolve a YouTube video's title via lightweight oEmbed (no bot-check)."""
+    try:
+        resp = http_session.get(
+            "https://www.youtube.com/oembed",
+            params={
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "format": "json",
+            },
+            timeout=REQUEST_TIMEOUT_SEC,
+        )
+        resp.raise_for_status()
+        title = str(resp.json().get("title") or "").strip()
+        # Strip noisy suffixes like (Official Video) or [Lyrics] for cleaner Saavn lookup.
+        cleaned = re.sub(r"[\(\[][^)\]]*(official|video|audio|lyrics|4k|hd)[^)\]]*[\)\]]", "", title, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", cleaned).strip() or title
+    except (requests.RequestException, ValueError):
+        return ""
+
+
+def _resolve_saavn_stream_by_query(search_query: str) -> str:
+    """Resolve a direct 320kbps Saavn stream URL by song title/artist query."""
+    clean_q = search_query.strip()
+    if not clean_q:
+        return ""
+    tracks, _ = _fetch_saavn(clean_q, 1)
+    if tracks:
+        cached = stream_cache.get(f"stream:{tracks[0]['id']}")
+        if cached:
+            return str(cached)
+    return ""
+
+
 @app.get("/api/play")
 def api_play() -> Response | tuple[Response, int]:
     track_id = (request.args.get("id") or "").strip()
@@ -1664,6 +1698,7 @@ def api_play() -> Response | tuple[Response, int]:
 
     cache_key = f"stream:{track_id}"
     cached_url = stream_cache.get(cache_key)
+    fallback_q = (request.args.get("q") or "").strip()
 
     if not cached_url and not track_id.startswith(("yt-", "saavn-", "itunes-")):
         # Allow raw 11-char YouTube video_id directly (e.g. /api/play?id=<video_id>)
@@ -1673,6 +1708,10 @@ def api_play() -> Response | tuple[Response, int]:
                 cached_url = _resolve_ytdlp_stream_url(track_id)
             except Exception:
                 cached_url = ""
+            if not cached_url:
+                oembed_q = fallback_q or _fetch_youtube_oembed_title(track_id)
+                if oembed_q:
+                    cached_url = _resolve_saavn_stream_by_query(oembed_q)
             if cached_url:
                 stream_cache.set(f"stream:yt-{track_id}", cached_url)
 
@@ -1682,17 +1721,22 @@ def api_play() -> Response | tuple[Response, int]:
             cached_url = _resolve_ytdlp_stream_url(video_id)
         except Exception:
             cached_url = ""
+        if not cached_url:
+            oembed_q = fallback_q or _fetch_youtube_oembed_title(video_id)
+            if oembed_q:
+                cached_url = _resolve_saavn_stream_by_query(oembed_q)
         if cached_url:
             stream_cache.set(cache_key, cached_url)
 
-    if not cached_url:
-        if fallback_q := (request.args.get("q") or "").strip():
+    if not cached_url and fallback_q:
+        cached_url = _resolve_saavn_stream_by_query(fallback_q)
+        if not cached_url:
             try:
                 cached_url = _resolve_ytdlp_first_by_query(fallback_q)
             except Exception:
                 cached_url = ""
-            if cached_url:
-                stream_cache.set(cache_key, cached_url)
+        if cached_url:
+            stream_cache.set(cache_key, cached_url)
 
     if not cached_url:
         return jsonify({"error": "Track audio stream unavailable"}), 404
