@@ -85,6 +85,7 @@
   const searchCache = new Map();
   const suggestCache = new Map();
   const playlistCache = new Map();
+  const resolvedStreamCache = new Map();
 
   let activeView = "discover"; // "discover" | "search" | "liked" | "playlists" | "playlist-detail"
   let previousView = "discover";
@@ -107,6 +108,7 @@
   let suggestAbortController = null;
   let trendingAbortController = null;
   let playlistAbortController = null;
+  let playAbortController = null;
 
   let likedTracks = loadJsonArray(LIKED_STORAGE_KEY, (t) => t && t.id && t.stream_url);
   let savedPlaylists = loadJsonArray(SAVED_PLAYLISTS_KEY, (p) => p && p.id && p.query);
@@ -1778,7 +1780,50 @@
     return nextIdx;
   }
 
-  function preloadNextTrack() {
+  async function resolvePlayableUrl(track, signal) {
+    if (!track || !track.stream_url) return "";
+
+    if (resolvedStreamCache.has(track.id)) {
+      return resolvedStreamCache.get(track.id);
+    }
+
+    const raw = String(track.stream_url).trim();
+    if (raw.startsWith("/api/stream?")) {
+      try {
+        const parsed = new URL(raw, window.location.origin);
+        const direct = sanitizeUrl(parsed.searchParams.get("url") || "", "");
+        if (direct) {
+          resolvedStreamCache.set(track.id, direct);
+          return direct;
+        }
+      } catch {
+        // Fall through to raw URL handling.
+      }
+    }
+
+    if (raw.startsWith("/api/play")) {
+      const res = await fetch(raw, { signal });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const directUrl = sanitizeUrl(data?.stream_url || "", "");
+      if (directUrl) {
+        resolvedStreamCache.set(track.id, directUrl);
+        track.stream_url = directUrl;
+        track.is_preview = Boolean(data?.is_preview);
+      }
+      return directUrl;
+    }
+
+    const sanitized = sanitizeUrl(raw, "");
+    if (sanitized) {
+      resolvedStreamCache.set(track.id, sanitized);
+    }
+    return sanitized;
+  }
+
+  async function preloadNextTrack() {
     if (!currentTrack || queue.length === 0) return;
     if (preloadedForTrackId === currentTrack.id) return;
 
@@ -1790,15 +1835,23 @@
     if (nextIdx < 0 || nextIdx === currentIndex) return;
 
     const nextTrack = queue[nextIdx];
-    const nextUrl = sanitizeUrl(nextTrack?.stream_url, "");
-    if (!nextUrl) return;
-
-    preloadAudio.src = nextUrl;
-    preloadAudio.load();
+    try {
+      const nextUrl = await resolvePlayableUrl(nextTrack);
+      if (!nextUrl || currentTrack?.id !== preloadedForTrackId) return;
+      preloadAudio.src = nextUrl;
+      preloadAudio.load();
+    } catch {
+      // Ignore silent preload failures.
+    }
   }
 
-  function loadAndPlayTrack(track, indexInQueue) {
+  async function loadAndPlayTrack(track, indexInQueue) {
     if (!track || !track.stream_url) return;
+
+    if (playAbortController) {
+      playAbortController.abort();
+    }
+    playAbortController = new AbortController();
 
     resetPreload();
     currentTrack = track;
@@ -1841,13 +1894,43 @@
     if (fsTimeCurrent) fsTimeCurrent.textContent = "0:00";
     if (fsTimeTotal) fsTimeTotal.textContent = totalFormatted;
 
-    audio.src = sanitizeUrl(track.stream_url, "");
-    if (!audio.src) return;
-
-    audio.play().catch(() => {
+    // Fast synchronous path when direct CDN URL is already available (preserves iOS/mobile autoplay).
+    const rawUrl = String(track.stream_url).trim();
+    if (!rawUrl.startsWith("/api/play")) {
+      let directUrl = "";
+      if (rawUrl.startsWith("/api/stream?")) {
+        try {
+          const parsed = new URL(rawUrl, window.location.origin);
+          directUrl = sanitizeUrl(parsed.searchParams.get("url") || "", "");
+        } catch {
+          directUrl = "";
+        }
+      } else {
+        directUrl = sanitizeUrl(rawUrl, "");
+      }
+      if (!directUrl) return;
+      resolvedStreamCache.set(track.id, directUrl);
+      audio.src = directUrl;
+      audio.play().catch(() => {
+        updatePlayStateUI();
+      });
       updatePlayStateUI();
-    });
-    updatePlayStateUI();
+      return;
+    }
+
+    try {
+      audio.pause();
+      const resolvedUrl = await resolvePlayableUrl(track, playAbortController.signal);
+      if (!resolvedUrl || currentTrack?.id !== track.id) return;
+      audio.src = resolvedUrl;
+      audio.play().catch(() => {
+        updatePlayStateUI();
+      });
+      updatePlayStateUI();
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      updatePlayStateUI();
+    }
   }
 
   function handleCardPlay(track, index, queueContext = displayedTracks) {

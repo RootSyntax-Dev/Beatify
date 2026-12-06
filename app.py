@@ -12,23 +12,50 @@ from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 import requests
 from requests.adapters import HTTPAdapter
-import yt_dlp
 
 load_dotenv()
+
+_yt_dlp_module: Any = None
+_yt_dlp_lock = threading.Lock()
+
+
+def _get_yt_dlp() -> Any:
+    """Lazy-load yt_dlp only when fallback extraction is needed to minimize worker RAM."""
+    global _yt_dlp_module
+    if _yt_dlp_module is None:
+        with _yt_dlp_lock:
+            if _yt_dlp_module is None:
+                import yt_dlp as _imported_yt_dlp
+
+                _yt_dlp_module = _imported_yt_dlp
+    return _yt_dlp_module
 
 app = Flask(__name__)
 
 SAAVN_SONG_MIRRORS: tuple[str, ...] = (
     "https://saavn.sumit.co/api/search/songs",
     "https://saavn.dev/api/search/songs",
+    "https://jiosaavn-api-privatecvc2.vercel.app/search/songs",
+)
+SAAVN_SONG_DETAIL_MIRRORS: tuple[str, ...] = (
+    "https://saavn.sumit.co/api/songs",
+    "https://saavn.dev/api/songs",
 )
 SAAVN_ARTIST_MIRRORS: tuple[str, ...] = (
     "https://saavn.sumit.co/api/search/artists",
     "https://saavn.dev/api/search/artists",
+    "https://jiosaavn-api-privatecvc2.vercel.app/search/artists",
+)
+PIPED_INSTANCES: tuple[str, ...] = (
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+)
+INVIDIOUS_INSTANCES: tuple[str, ...] = (
+    "https://iv.ggtyler.dev",
 )
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 
-REQUEST_TIMEOUT_SEC = 3.5
+REQUEST_TIMEOUT_SEC = 4.0
 MIRROR_COOLDOWN_SEC = 120
 STREAM_CHUNK_SIZE = 65536
 CACHE_TTL_SECONDS = 300  # 5 minutes
@@ -601,7 +628,7 @@ def _normalize_saavn_track(item: dict[str, Any]) -> dict[str, Any] | None:
         album_raw = "Single"
 
     full_id = f"saavn-{track_id}"
-    stream_cache.set(f"stream:{full_id}", raw_stream)
+    stream_cache.set(f"stream:{full_id}", {"url": raw_stream, "is_preview": False})
 
     return {
         "id": full_id,
@@ -610,7 +637,7 @@ def _normalize_saavn_track(item: dict[str, Any]) -> dict[str, Any] | None:
         "album": html.unescape(str(album_raw)).strip(),
         "cover_url": _pick_saavn_image(item.get("image")),
         "duration_sec": duration_sec,
-        "stream_url": _proxy_stream_url(raw_stream),
+        "stream_url": raw_stream,
     }
 
 
@@ -675,8 +702,8 @@ def _normalize_ytdlp_flat_track(entry: Mapping[str, Any]) -> dict[str, Any] | No
     play_query = quote(f"{title} {artist}", safe="")
     if raw_url := entry.get("url"):
         if raw_url.startswith("http") and "youtube.com/watch" not in raw_url:
-            stream_cache.set(f"stream:{full_id}", raw_url)
-            stream_url = _proxy_stream_url(raw_url)
+            stream_cache.set(f"stream:{full_id}", {"url": raw_url, "is_preview": False})
+            stream_url = raw_url
         else:
             stream_url = f"/api/play?id={quote(str(video_id), safe='')}&q={play_query}"
     else:
@@ -782,9 +809,10 @@ def _fetch_ytdlp_flat(query: str, limit: int) -> list[dict[str, Any]]:
         "noplaylist": True,
         "extract_flat": True,
         "skip_download": True,
+        "socket_timeout": 5,
     }
     search_spec = f"ytsearch15:{query} official audio"
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    with _get_yt_dlp().YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(search_spec, download=False)
 
     if not isinstance(info, dict):
@@ -839,9 +867,10 @@ def _resolve_ytdlp_stream_url(video_id: str) -> str:
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
+        "socket_timeout": 5,
     }
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    with _get_yt_dlp().YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(watch_url, download=False)
 
     if not isinstance(info, dict):
@@ -865,8 +894,9 @@ def _resolve_ytdlp_first_by_query(search_query: str) -> str:
         "noplaylist": True,
         "default_search": "ytsearch3",
         "skip_download": True,
+        "socket_timeout": 5,
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    with _get_yt_dlp().YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(search_query, download=False)
 
     if not isinstance(info, dict):
@@ -1300,25 +1330,26 @@ def _hydrate_playlist_covers(
     popular_songs: list[dict[str, Any]],
     latest_songs: list[dict[str, Any]],
 ) -> list[dict[str, str]]:
-    """Attach real 500x500 artwork to curated playlists via iTunes or fetched tracks."""
-    cover_pool = [
-        t.get("cover_url")
-        for t in (*popular_songs, *latest_songs)
-        if t.get("cover_url")
-    ]
+    """Attach real 500x500 artwork to curated playlists without extra startup latency."""
+    seen_covers: list[str] = []
+    for track in (*popular_songs, *latest_songs):
+        cov = track.get("cover_url")
+        if cov and cov not in seen_covers:
+            seen_covers.append(cov)
+
+    if len(seen_covers) >= len(playlists):
+        return [
+            {**pl, "cover_url": pl.get("cover_url") or seen_covers[idx]}
+            for idx, pl in enumerate(playlists)
+        ]
 
     def _resolve_cover(idx: int, pl: dict[str, str]) -> dict[str, str]:
-        if existing := pl.get("cover_url"):
+        if pl.get("cover_url"):
             return pl
-        art = _fetch_itunes_artwork(pl["query"])
-        if not art and cover_pool:
-            art = cover_pool[idx % len(cover_pool)]
+        art = seen_covers[idx % len(seen_covers)] if seen_covers else _fetch_itunes_artwork(pl["query"])
         return {**pl, "cover_url": art or "/favicon.ico"}
 
-    with ThreadPoolExecutor(max_workers=min(len(playlists), 7)) as executor:
-        return list(
-            executor.map(lambda pair: _resolve_cover(pair[0], pair[1]), enumerate(playlists))
-        )
+    return [_resolve_cover(idx, pl) for idx, pl in enumerate(playlists)]
 
 
 def get_trending_data(category: str = "all") -> dict[str, Any]:
@@ -1440,12 +1471,12 @@ def get_autocomplete_suggestions(query: str) -> dict[str, Any]:
 
 
 def _prewarm_trending_cache() -> None:
-    """Pre-warm all 8 mood/language categories in the background on startup."""
-    for cat in ("all", "hindi", "punjabi", "bhojpuri", "romantic", "lofi", "workout", "global"):
-        try:
-            get_trending_data(cat)
-        except Exception:
-            continue
+    """Pre-warm the default Discover feed once after boot to keep startup RAM low."""
+    time.sleep(0.5)
+    try:
+        get_trending_data("all")
+    except Exception:
+        pass
 
 
 def _start_prewarm_thread() -> None:
@@ -1509,7 +1540,7 @@ def _stream_upstream_url(target_url: str) -> Response | tuple[Response, int]:
             target_url,
             headers=upstream_headers,
             stream=True,
-            timeout=(6, 30),
+            timeout=(5, 15),
         )
     except requests.RequestException:
         return jsonify({"error": "Failed to connect to upstream audio stream"}), 502
@@ -1670,78 +1701,239 @@ def _fetch_youtube_oembed_title(video_id: str) -> str:
         )
         resp.raise_for_status()
         title = str(resp.json().get("title") or "").strip()
-        # Strip noisy suffixes like (Official Video) or [Lyrics] for cleaner Saavn lookup.
-        cleaned = re.sub(r"[\(\[][^)\]]*(official|video|audio|lyrics|4k|hd)[^)\]]*[\)\]]", "", title, flags=re.IGNORECASE)
+        cleaned = re.sub(
+            r"[\(\[][^)\]]*(official|video|audio|lyrics|4k|hd)[^)\]]*[\)\]]",
+            "",
+            title,
+            flags=re.IGNORECASE,
+        )
         return re.sub(r"\s+", " ", cleaned).strip() or title
     except (requests.RequestException, ValueError):
         return ""
 
 
+def _probe_audio_url_ok(url: str) -> bool:
+    """Verify a candidate audio URL responds with HTTP 200/206."""
+    if not url or not _is_safe_public_stream_url(url):
+        return False
+    try:
+        resp = http_session.get(
+            url,
+            headers={"Range": "bytes=0-0", "Accept": "*/*"},
+            stream=True,
+            timeout=3.0,
+        )
+        ok = resp.status_code in (200, 206)
+        resp.close()
+        return ok
+    except requests.RequestException:
+        return False
+
+
+def _resolve_saavn_by_id(saavn_id: str) -> str:
+    """Fetch a 320kbps/160kbps direct CDN link for a JioSaavn song ID."""
+    for base_url in SAAVN_SONG_DETAIL_MIRRORS:
+        if _is_mirror_cooling_down(base_url):
+            continue
+        try:
+            resp = http_session.get(
+                f"{base_url}/{quote(saavn_id, safe='')}",
+                timeout=REQUEST_TIMEOUT_SEC,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError):
+            _mark_mirror_down(base_url)
+            continue
+
+        data = payload.get("data")
+        items = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+        for item in items:
+            if isinstance(item, dict):
+                url = _pick_saavn_download_url(item.get("downloadUrl"))
+                if url:
+                    return url
+    return ""
+
+
 def _resolve_saavn_stream_by_query(search_query: str) -> str:
-    """Resolve a direct 320kbps Saavn stream URL by song title/artist query."""
+    """Resolve a direct 320kbps/160kbps Saavn CDN stream URL by song title/artist query."""
     clean_q = search_query.strip()
     if not clean_q:
         return ""
-    tracks, _ = _fetch_saavn(clean_q, 1)
-    if tracks:
-        cached = stream_cache.get(f"stream:{tracks[0]['id']}")
-        if cached:
-            return str(cached)
+    for mirror_url in SAAVN_SONG_MIRRORS:
+        if _is_mirror_cooling_down(mirror_url):
+            continue
+        try:
+            resp = http_session.get(
+                mirror_url,
+                params={"query": clean_q, "limit": 3},
+                timeout=REQUEST_TIMEOUT_SEC,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError):
+            _mark_mirror_down(mirror_url)
+            continue
+
+        data = payload.get("data")
+        raw_items = (
+            (data.get("results") or [])
+            if isinstance(data, dict)
+            else (data if isinstance(data, list) else (payload.get("results") or []))
+        )
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            url = _pick_saavn_download_url(item.get("downloadUrl"))
+            if url:
+                return url
+    return ""
+
+
+def _resolve_piped_or_invidious_audio(video_id: str) -> str:
+    """Extract highest-bitrate audio/mp4 (m4a) URL from public Piped/Invidious nodes."""
+    for instance in PIPED_INSTANCES:
+        if _is_mirror_cooling_down(instance):
+            continue
+        try:
+            resp = http_session.get(
+                f"{instance}/streams/{quote(video_id, safe='')}",
+                timeout=REQUEST_TIMEOUT_SEC,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError):
+            _mark_mirror_down(instance)
+            continue
+
+        streams = payload.get("audioStreams") or []
+        candidates = [
+            s for s in streams if isinstance(s, dict) and s.get("url")
+        ]
+        m4a_candidates = [
+            s
+            for s in candidates
+            if "mp4" in str(s.get("mimeType") or "").lower()
+            or "m4a" in str(s.get("codec") or "").lower()
+        ]
+        ranked = sorted(
+            m4a_candidates or candidates,
+            key=lambda s: int(s.get("bitrate") or 0),
+            reverse=True,
+        )
+        for stream in ranked[:2]:
+            candidate_url = str(stream.get("url") or "")
+            if _probe_audio_url_ok(candidate_url):
+                return candidate_url
+
+    for instance in INVIDIOUS_INSTANCES:
+        if _is_mirror_cooling_down(instance):
+            continue
+        try:
+            resp = http_session.get(
+                f"{instance}/api/v1/videos/{quote(video_id, safe='')}",
+                timeout=REQUEST_TIMEOUT_SEC,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError):
+            _mark_mirror_down(instance)
+            continue
+
+        formats = payload.get("adaptiveFormats") or []
+        candidates = [
+            f
+            for f in formats
+            if isinstance(f, dict)
+            and f.get("url")
+            and str(f.get("type") or "").lower().startswith("audio/")
+        ]
+        m4a_candidates = [
+            f for f in candidates if "audio/mp4" in str(f.get("type") or "").lower()
+        ]
+        ranked = sorted(
+            m4a_candidates or candidates,
+            key=lambda f: int(f.get("bitrate") or 0),
+            reverse=True,
+        )
+        for fmt in ranked[:2]:
+            candidate_url = str(fmt.get("url") or "")
+            if _probe_audio_url_ok(candidate_url):
+                return candidate_url
+
+    return ""
+
+
+def _resolve_itunes_preview_url(query: str) -> str:
+    """Guaranteed direct CDN fallback returning iTunes previewUrl."""
+    clean_q = query.strip()
+    if not clean_q:
+        return ""
+    try:
+        resp = http_session.get(
+            ITUNES_SEARCH_URL,
+            params={"media": "music", "entity": "song", "limit": 1, "term": clean_q},
+            timeout=REQUEST_TIMEOUT_SEC,
+        )
+        resp.raise_for_status()
+        results = resp.json().get("results") or []
+        if results and isinstance(results[0], dict):
+            return str(results[0].get("previewUrl") or "")
+    except (requests.RequestException, ValueError):
+        pass
     return ""
 
 
 @app.get("/api/play")
 def api_play() -> Response | tuple[Response, int]:
     track_id = (request.args.get("id") or "").strip()
-    if not track_id:
-        return jsonify({"error": "Missing track id"}), 400
-
-    cache_key = f"stream:{track_id}"
-    cached_url = stream_cache.get(cache_key)
     fallback_q = (request.args.get("q") or "").strip()
+    if not track_id and not fallback_q:
+        return jsonify({"error": "Missing track id or query"}), 400
 
-    if not cached_url and not track_id.startswith(("yt-", "saavn-", "itunes-")):
-        # Allow raw 11-char YouTube video_id directly (e.g. /api/play?id=<video_id>)
-        cached_url = stream_cache.get(f"stream:yt-{track_id}")
-        if not cached_url:
-            try:
-                cached_url = _resolve_ytdlp_stream_url(track_id)
-            except Exception:
-                cached_url = ""
-            if not cached_url:
-                oembed_q = fallback_q or _fetch_youtube_oembed_title(track_id)
-                if oembed_q:
-                    cached_url = _resolve_saavn_stream_by_query(oembed_q)
-            if cached_url:
-                stream_cache.set(f"stream:yt-{track_id}", cached_url)
+    cache_key = f"stream:{track_id or fallback_q.lower()}"
+    if cached := stream_cache.get(cache_key):
+        if isinstance(cached, dict) and cached.get("url"):
+            return jsonify({"stream_url": cached["url"], "is_preview": bool(cached.get("is_preview"))})
+        if isinstance(cached, str):
+            return jsonify({"stream_url": cached, "is_preview": False})
 
-    if not cached_url and track_id.startswith("yt-"):
+    video_id = ""
+    if track_id.startswith("yt-"):
         video_id = track_id[3:]
-        try:
-            cached_url = _resolve_ytdlp_stream_url(video_id)
-        except Exception:
-            cached_url = ""
-        if not cached_url:
-            oembed_q = fallback_q or _fetch_youtube_oembed_title(video_id)
-            if oembed_q:
-                cached_url = _resolve_saavn_stream_by_query(oembed_q)
-        if cached_url:
-            stream_cache.set(cache_key, cached_url)
+    elif track_id and not track_id.startswith(("saavn-", "itunes-")):
+        video_id = track_id
 
-    if not cached_url and fallback_q:
-        cached_url = _resolve_saavn_stream_by_query(fallback_q)
-        if not cached_url:
-            try:
-                cached_url = _resolve_ytdlp_first_by_query(fallback_q)
-            except Exception:
-                cached_url = ""
-        if cached_url:
-            stream_cache.set(cache_key, cached_url)
+    resolved_url = ""
+    is_preview = False
 
-    if not cached_url:
+    # Tier 1: JioSaavn Direct Stream API (by ID or query/oEmbed title)
+    if track_id.startswith("saavn-"):
+        resolved_url = _resolve_saavn_by_id(track_id[6:])
+
+    query_text = fallback_q
+    if not resolved_url:
+        if not query_text and video_id:
+            query_text = _fetch_youtube_oembed_title(video_id)
+        if query_text:
+            resolved_url = _resolve_saavn_stream_by_query(query_text)
+
+    # Tier 2: Public Piped / Invidious Audio-Only Stream Instances (no yt-dlp on Render)
+    if not resolved_url and video_id:
+        resolved_url = _resolve_piped_or_invidious_audio(video_id)
+
+    # Tier 3: Guaranteed Direct CDN Fallback (iTunes previewUrl)
+    if not resolved_url and query_text:
+        resolved_url = _resolve_itunes_preview_url(query_text)
+        if resolved_url:
+            is_preview = True
+
+    if not resolved_url:
         return jsonify({"error": "Track audio stream unavailable"}), 404
 
-    return _stream_upstream_url(cached_url)
+    stream_cache.set(cache_key, {"url": resolved_url, "is_preview": is_preview})
+    return jsonify({"stream_url": resolved_url, "is_preview": is_preview})
 
 
 @app.get("/api/stream")
