@@ -1,0 +1,5 @@
+flask
+gunicorn
+requests
+python-dotenv
+yt-dlp

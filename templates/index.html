@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Beatify — Sleek, ad-free online music streaming with zero local storage.">
+  <title>Beatify — Ad-Free Online Music</title>
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("beatify-theme");
+        var theme = saved === "light" || saved === "dark" ? saved : "dark";
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script defer src="{{ url_for('static', filename='js/app.js') }}"></script>
+</head>
+<body>
+  <!-- Ambient Background Glows -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb ambient-orb--emerald"></div>
+    <div class="ambient-orb ambient-orb--cyan"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Frosted-Glass Navigation Rail (Collapsible Bottom Bar on Mobile) -->
+    <aside class="sidebar glass-panel" aria-label="Primary Navigation">
+      <a href="/" class="brand-logo" aria-label="Beatify Home">
+        <span class="brand-icon" aria-hidden="true">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="38" height="38">
+            <defs>
+              <linearGradient id="beatifyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#1DB954"/>
+                <stop offset="100%" stop-color="#0EA5E9"/>
+              </linearGradient>
+              <linearGradient id="beatifyInner" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#0B1120" stop-opacity="0.92"/>
+                <stop offset="100%" stop-color="#0F172A" stop-opacity="0.86"/>
+              </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#beatifyGrad)"/>
+            <circle cx="32" cy="32" r="20" fill="url(#beatifyInner)"/>
+            <path d="M25 21.5L44 32L25 42.5Z" fill="url(#beatifyGrad)" opacity="0.22"/>
+            <g fill="#F8FAFC">
+              <rect x="20.5" y="28" width="4" height="8" rx="2"/>
+              <rect x="27" y="21.5" width="4" height="21" rx="2"/>
+              <rect x="33.5" y="18" width="4" height="28" rx="2"/>
+              <rect x="40" y="25" width="4" height="14" rx="2"/>
+            </g>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">Beatify</span>
+          <span class="brand-tag">Ad-Free Stream</span>
+        </span>
+      </a>
+
+      <nav class="nav-tabs" aria-label="Main Views">
+        <button type="button" class="nav-tab is-active" data-view="discover" aria-current="page">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+          </svg>
+          <span>Discover</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="search">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <span>Search</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="liked">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+          </svg>
+          <span class="nav-label-desktop">Liked Songs</span>
+          <span class="nav-label-mobile" aria-hidden="true">Liked</span>
+          <span class="nav-badge" id="liked-count" hidden>0</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="playlists">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13"/>
+            <circle cx="6" cy="18" r="3"/>
+            <circle cx="18" cy="16" r="3"/>
+          </svg>
+          <span class="nav-label-desktop">Saved Playlists</span>
+          <span class="nav-label-mobile" aria-hidden="true">Playlists</span>
+          <span class="nav-badge" id="playlists-count" hidden>0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-divider" aria-hidden="true"></div>
+
+      <div class="mood-section" aria-label="Mood and Language Filters">
+        <p class="sidebar-heading">Mood &amp; Language</p>
+        <div class="filter-pills" id="category-pills" role="group" aria-label="Filter tracks by language or mood">
+          <button type="button" class="filter-pill is-active" data-category="all">All</button>
+          <button type="button" class="filter-pill" data-category="hindi">Hindi</button>
+          <button type="button" class="filter-pill" data-category="punjabi">Punjabi</button>
+          <button type="button" class="filter-pill" data-category="bhojpuri">Bhojpuri</button>
+          <button type="button" class="filter-pill" data-category="romantic">Romantic</button>
+          <button type="button" class="filter-pill" data-category="lofi">Lo-Fi</button>
+          <button type="button" class="filter-pill" data-category="workout">Workout</button>
+          <button type="button" class="filter-pill" data-category="global">Global</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <div class="main-column">
+      <!-- Top Frosted-Glass Header -->
+      <header class="top-header glass-panel">
+        <a href="/" class="mobile-brand" aria-label="Beatify Home">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+            <defs>
+              <linearGradient id="beatifyGradMobile" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#1DB954"/>
+                <stop offset="100%" stop-color="#0EA5E9"/>
+              </linearGradient>
+              <linearGradient id="beatifyInnerMobile" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#0B1120" stop-opacity="0.92"/>
+                <stop offset="100%" stop-color="#0F172A" stop-opacity="0.86"/>
+              </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#beatifyGradMobile)"/>
+            <circle cx="32" cy="32" r="20" fill="url(#beatifyInnerMobile)"/>
+            <path d="M25 21.5L44 32L25 42.5Z" fill="url(#beatifyGradMobile)" opacity="0.22"/>
+            <g fill="#F8FAFC">
+              <rect x="20.5" y="28" width="4" height="8" rx="2"/>
+              <rect x="27" y="21.5" width="4" height="21" rx="2"/>
+              <rect x="33.5" y="18" width="4" height="28" rx="2"/>
+              <rect x="40" y="25" width="4" height="14" rx="2"/>
+            </g>
+          </svg>
+          <span>Beatify</span>
+        </a>
+
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input
+            type="search"
+            id="search-input"
+            class="search-input"
+            placeholder="Search songs, artists, or albums..."
+            autocomplete="off"
+            aria-label="Search songs or artists"
+          >
+          <button type="button" id="search-clear" class="search-clear" aria-label="Clear search" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+          <div
+            id="search-suggestions"
+            class="search-suggestions glass-panel"
+            role="listbox"
+            aria-label="Instant search suggestions"
+            hidden
+          ></div>
+        </div>
+
+        <button
+          type="button"
+          id="theme-toggle"
+          class="theme-toggle"
+          aria-label="Toggle light or dark theme"
+          title="Toggle Light / Dark theme"
+        >
+          <!-- Sun Icon (shown in Dark Mode to switch to Light) -->
+          <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"/>
+            <line x1="12" y1="1" x2="12" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/>
+            <line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+          <!-- Moon Icon (shown in Light Mode to switch to Dark) -->
+          <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+      </header>
+
+      <!-- Main Feed -->
+      <main class="content-area main-content">
+        <div class="section-header">
+          <div>
+            <h1 class="section-title" id="section-title">Trending Now</h1>
+            <p class="section-subtitle" id="section-subtitle">Curated Hindi, Punjabi, and Global hits ready to stream</p>
+          </div>
+          <div class="mobile-filter-pills" id="mobile-category-pills" role="group" aria-label="Mobile language and mood filters">
+            <button type="button" class="filter-pill is-active" data-category="all">All</button>
+            <button type="button" class="filter-pill" data-category="hindi">Hindi</button>
+            <button type="button" class="filter-pill" data-category="punjabi">Punjabi</button>
+            <button type="button" class="filter-pill" data-category="bhojpuri">Bhojpuri</button>
+            <button type="button" class="filter-pill" data-category="romantic">Romantic</button>
+            <button type="button" class="filter-pill" data-category="lofi">Lo-Fi</button>
+            <button type="button" class="filter-pill" data-category="workout">Workout</button>
+            <button type="button" class="filter-pill" data-category="global">Global</button>
+          </div>
+        </div>
+
+        <!-- Dynamic Artist Hero & Playlist Banner Slots -->
+        <section id="artist-hero" class="artist-hero glass-panel" hidden></section>
+        <section id="playlist-banner" class="playlist-banner glass-panel" hidden></section>
+        <section id="playlist-tracklist" class="playlist-tracklist glass-panel" aria-label="Playlist Tracklist" hidden></section>
+
+        <!-- Structured Multi-Section Feed (Playlists, Popular, Latest) -->
+        <div id="feed-sections" class="feed-sections" hidden></div>
+
+        <!-- Track Grid (populated initially with shimmer skeletons) -->
+        <section id="track-grid" class="track-grid" aria-live="polite" aria-label="Music Tracks">
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+          <article class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-art shimmer"></div>
+            <div class="skeleton-line skeleton-line--title shimmer"></div>
+            <div class="skeleton-line skeleton-line--artist shimmer"></div>
+          </article>
+        </section>
+
+        <!-- Empty State -->
+        <div id="empty-state" class="empty-state glass-panel" hidden>
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+          </div>
+          <h2 id="empty-title">No tracks found</h2>
+          <p id="empty-description">Try searching for another song, artist, or switch categories.</p>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Persistent Floating Bottom Player Bar -->
+  <footer id="player-bar" class="player-bar glass-panel" aria-label="Audio Player">
+    <audio id="audio-player" preload="auto"></audio>
+
+    <!-- Track Info -->
+    <div class="player-track">
+      <div class="player-cover-wrap" id="player-cover-trigger" role="button" tabindex="0" aria-label="Open full-screen Now Playing player" title="Expand Now Playing">
+        <img
+          id="player-cover"
+          class="player-cover"
+          src="/favicon.ico"
+          alt="Current track artwork"
+        >
+        <span class="player-expand-hint" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="18 15 12 9 6 15"/>
+          </svg>
+        </span>
+      </div>
+      <div class="player-meta">
+        <div class="player-title-mask">
+          <span id="player-title" class="player-title" role="button" tabindex="0" title="Expand Now Playing">Select a track to play</span>
+        </div>
+        <button type="button" id="player-artist" class="player-artist artist-link" disabled>Beatify Ad-Free Radio</button>
+      </div>
+      <button
+        type="button"
+        id="player-like-btn"
+        class="icon-btn like-btn"
+        aria-label="Like current track"
+        title="Like current track"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Transport Controls & Seek Bar -->
+    <div class="player-center">
+      <div class="player-controls">
+        <button type="button" id="btn-shuffle" class="icon-btn control-btn" aria-label="Toggle shuffle" aria-pressed="false" title="Shuffle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 3 21 3 21 8"/>
+            <line x1="4" y1="20" x2="21" y2="3"/>
+            <polyline points="21 16 21 21 16 21"/>
+            <line x1="15" y1="15" x2="21" y2="21"/>
+            <line x1="4" y1="4" x2="9" y2="9"/>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-prev" class="icon-btn control-btn" aria-label="Previous track" title="Previous">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-play" class="play-btn" aria-label="Play" title="Play / Pause">
+          <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="7 4 20 12 7 20 7 4"/>
+          </svg>
+          <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1"/>
+            <rect x="14" y="4" width="4" height="16" rx="1"/>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-next" class="icon-btn control-btn" aria-label="Next track" title="Next">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M16 6h2v12h-2zm-1.5 6L6 6v12z"/>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-repeat" class="icon-btn control-btn" aria-label="Toggle repeat" aria-pressed="false" title="Repeat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="17 1 21 5 17 9"/>
+            <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+            <polyline points="7 23 3 19 7 15"/>
+            <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="seek-row">
+        <span id="time-current" class="time-label">0:00</span>
+        <input
+          type="range"
+          id="seek-bar"
+          class="range-slider seek-slider"
+          min="0"
+          max="100"
+          value="0"
+          step="0.1"
+          aria-label="Seek audio progress"
+        >
+        <span id="time-total" class="time-label">0:00</span>
+      </div>
+    </div>
+
+    <!-- Volume Controls -->
+    <div class="player-volume">
+      <button type="button" id="btn-mute" class="icon-btn" aria-label="Mute or unmute" title="Mute / Unmute">
+        <svg class="vol-icon vol-icon--on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+        </svg>
+        <svg class="vol-icon vol-icon--muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+          <line x1="23" y1="9" x2="17" y2="15"/>
+          <line x1="17" y1="9" x2="23" y2="15"/>
+        </svg>
+      </button>
+      <input
+        type="range"
+        id="volume-bar"
+        class="range-slider volume-slider"
+        min="0"
+        max="100"
+        value="80"
+        aria-label="Volume"
+      >
+    </div>
+  </footer>
+
+  <!-- Full-Screen Now Playing Player Modal -->
+  <aside
+    id="fullscreen-player"
+    class="fullscreen-player glass-panel"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Now Playing"
+    hidden
+  >
+    <div class="fs-ambient-glow" aria-hidden="true"></div>
+
+    <header class="fs-header">
+      <button
+        type="button"
+        id="close-fullscreen-player"
+        class="icon-btn fs-close-btn"
+        aria-label="Close Now Playing"
+        title="Close Now Playing"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"/>
+        </svg>
+      </button>
+      <span class="fs-header-label">Now Playing</span>
+      <span class="fs-header-spacer" aria-hidden="true"></span>
+    </header>
+
+    <div class="fs-body">
+      <div class="fs-cover-wrap">
+        <img
+          id="fs-cover"
+          class="fs-cover"
+          src="/favicon.ico"
+          alt="Current track artwork"
+        >
+      </div>
+
+      <div class="fs-meta">
+        <h2 id="fs-title" class="fs-title">Select a track to play</h2>
+        <button type="button" id="fs-artist" class="fs-artist artist-link" disabled>Beatify Ad-Free Radio</button>
+      </div>
+
+      <div class="fs-quick-actions">
+        <button
+          type="button"
+          id="fs-like-btn"
+          class="icon-btn like-btn fs-action-btn"
+          aria-label="Like current track"
+          title="Like"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="fs-shuffle-btn"
+          class="icon-btn control-btn fs-action-btn"
+          aria-label="Toggle shuffle"
+          aria-pressed="false"
+          title="Shuffle"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 3 21 3 21 8"/>
+            <line x1="4" y1="20" x2="21" y2="3"/>
+            <polyline points="21 16 21 21 16 21"/>
+            <line x1="15" y1="15" x2="21" y2="21"/>
+            <line x1="4" y1="4" x2="9" y2="9"/>
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="fs-repeat-btn"
+          class="icon-btn control-btn fs-action-btn"
+          aria-label="Toggle repeat"
+          aria-pressed="false"
+          title="Repeat"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="17 1 21 5 17 9"/>
+            <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+            <polyline points="7 23 3 19 7 15"/>
+            <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="fs-seek-row">
+        <span id="fs-time-current" class="time-label">0:00</span>
+        <input
+          type="range"
+          id="fs-seek-bar"
+          class="range-slider seek-slider fs-seek-slider"
+          min="0"
+          max="100"
+          value="0"
+          step="0.1"
+          aria-label="Full-screen seek audio progress"
+        >
+        <span id="fs-time-total" class="time-label">0:00</span>
+      </div>
+
+      <div class="fs-transport">
+        <button type="button" id="fs-prev-btn" class="icon-btn fs-transport-btn" aria-label="Previous track" title="Previous">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/>
+          </svg>
+        </button>
+        <button type="button" id="fs-play-btn" class="play-btn fs-play-btn" aria-label="Play" title="Play / Pause">
+          <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="7 4 20 12 7 20 7 4"/>
+          </svg>
+          <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1"/>
+            <rect x="14" y="4" width="4" height="16" rx="1"/>
+          </svg>
+        </button>
+        <button type="button" id="fs-next-btn" class="icon-btn fs-transport-btn" aria-label="Next track" title="Next">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M16 6h2v12h-2zm-1.5 6L6 6v12z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>
