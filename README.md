@@ -118,4 +118,4 @@ Open `http://127.0.0.1:5000` in your browser.
 
 ---
 
-Built by **Vinay Kumar Shah** ([@RootSyntax-Dev](https://github.com/RootSyntax-Dev))
+<p align="center">Developed with ❤️ by <strong>RootSyntax-Dev</strong></p>
