@@ -2,7 +2,7 @@
 
 Beatify is a lightweight, ad-free full-stack music streaming web application built with Python Flask, the HTML5 Audio API, JioSaavn and iTunes Catalog APIs, yt-dlp, HTML5, CSS3, and Vanilla JavaScript. It resolves and streams full-length studio tracks directly from cloud audio sources with zero local MP3 storage, HTTP byte-range seeking, artist profile disambiguation, and responsive multi-device playback.
 
-> **Live Demo:** [https://beatify.onrender.com](https://beatify-bd4m.onrender.com)
+> **Live Demo:** [https://beatify-bd4m.onrender.com](https://beatify-bd4m.onrender.com)
 
 ---
 
